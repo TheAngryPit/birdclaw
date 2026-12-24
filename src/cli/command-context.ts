@@ -6,6 +6,7 @@ import {
 } from "#/lib/account-selection";
 import { maybeAutoSyncBackup, maybeAutoUpdateBackup } from "#/lib/backup";
 import { getDefaultAccountSelector } from "#/lib/config";
+import { escapeText } from "#/lib/text-output";
 
 export type CliCommandContext = ReturnType<typeof createCommandContext>;
 
@@ -72,8 +73,7 @@ function selectOperationAccount(
 	const current = command.getOptionValue("account");
 	const explicit =
 		source === "cli" && typeof current === "string" ? current : undefined;
-	const configSelector = getDefaultAccountSelector();
-	const selector = explicit || configSelector;
+	const selector = explicit ?? getDefaultAccountSelector();
 	if (!selector) return undefined;
 
 	const account = resolveOperationAccount(selector);
@@ -113,7 +113,7 @@ export function print(data: unknown, asJson: boolean) {
 		console.log(JSON.stringify(data, null, 2));
 		return;
 	}
-	console.log(data);
+	console.log(typeof data === "string" ? escapeText(data) : data);
 }
 
 export function printError(error: string) {

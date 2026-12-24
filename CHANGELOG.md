@@ -1,6 +1,98 @@
 # CHANGELOG
 
-## 0.17.2 - Unreleased
+## 0.19.5 - 2026-12-23
+
+**Highlights:** In versions 0.2.0 through 0.19.4, merging backups from **different X accounts** could put one person’s tweets under the other person’s name. Each archive calls its owner `profile_me`. Birdclaw now uses the numeric X ID to tell owners apart ([#283](https://github.com/steipete/birdclaw/issues/283)).
+
+If you’ve only merged backups of the same account, you don’t need to do anything. If you’ve merged different accounts, [check tweet authors](https://birdclaw.sh/backup.html#check-tweet-authors) before syncing again. **Upgrading does not repair earlier mix-ups.**
+
+When you merge a backup that uses `profile_me` into an archive that already contains data, Birdclaw needs both owners’ numeric X IDs. If either ID is unknown, the merge stops before writing anything. Make sure both archives have the correct account IDs, then export again with 0.19.5 and retry the merge.
+
+New exports record the owner’s numeric X ID in `selfUserId` when known. Version 0.19.5 still writes schema 8, so 0.19.4 can read these backups.
+
+**Upgrade every machine sharing a backup to 0.19.0 or newer before any machine starts writing schema 9.**
+
+- Backup import: separate different owners by numeric X ID when a backup uses `profile_me`. Refuse ambiguous self references in populated archives while allowing unrelated historical ID conflicts (#283).
+- Backup guide: check for possible tweet author mismatches after merging archives from different X accounts (#283).
+- Text output: show control characters in names and messages as codes and keep labels on one line.
+
+[npm](https://www.npmjs.com/package/birdclaw/v/0.19.5) · [Tarball](https://registry.npmjs.org/birdclaw/-/birdclaw-0.19.5.tgz) · [Integrity](https://registry.npmjs.org/birdclaw/0.19.5) · [Release checks](https://github.com/steipete/birdclaw/actions/workflows/release.yml?query=branch%3Av0.19.5)
+
+## 0.19.4 - 2026-12-22
+
+**Highlights:** In versions 0.11.1 through 0.19.3, `backup import "" --restore` could restore a backup from the working directory and delete tweets that exist only locally. Birdclaw now rejects the empty path before opening the archive.
+
+**Update your scripts.** If you want the default, omit the option instead of passing an empty value. If your script needs a specific account or backup path, stop when that value is blank. For values that start with a dash, use `--option=value`, for example `--min-score=-1`. Put `--` before positional arguments that start with a dash.
+
+**Upgrade every machine sharing a backup to 0.19.0 or newer before any machine starts writing schema 9.** Version 0.19.4 still writes schema 8.
+
+- Reject missing or blank CLI values and show help before running commands. Previously, `backup import "" --restore` could restore a backup from the working directory and delete local-only tweets.
+
+[npm](https://www.npmjs.com/package/birdclaw/v/0.19.4) · [Tarball](https://registry.npmjs.org/birdclaw/-/birdclaw-0.19.4.tgz) · [Integrity](https://registry.npmjs.org/birdclaw/0.19.4) · [Release checks](https://github.com/steipete/birdclaw/actions/workflows/release.yml?query=branch%3Av0.19.4)
+
+## 0.19.3 - 2026-12-22
+
+**Highlights:** An empty `--account`, `--list`, `--list-id` or `--participant` (for example, from an unset shell variable) could show results from all accounts or sync the default account. Birdclaw now reports an error. This patch also fixes mobile layouts and includes Hono security fixes.
+
+**Upgrade every machine sharing a backup to 0.19.0 or newer before any machine starts writing schema 9.** Version 0.19.3 still writes schema 8.
+
+- Reject blank `--account`, `--list`, `--list-id`, and `--participant` values before they can broaden a search or run a sync against the configured default.
+- Keep Inbox actions, Links filters and the list of sharers on screen at phone widths.
+- Correct the sync, search and compose guides, including the multi-collection job and the behavior of disabled live writes.
+- Update Hono to [4.13.28](https://github.com/honojs/hono/releases/tag/v4.13.28) for security fixes in streaming responses, request validation and HTML escaping.
+
+**Known issue [#287](https://github.com/steipete/birdclaw/issues/287)**
+
+Merging into an older archive can fail with `UNIQUE constraint failed: profiles.handle` after an X handle moves between accounts. The merge rolls back without changing the archive. **Only on a machine that holds a copy**, copy the database first, then run `birdclaw backup import <repo> --restore`. This replaces the local archive and deletes local-only rows.
+
+[npm](https://www.npmjs.com/package/birdclaw/v/0.19.3) · [Tarball](https://registry.npmjs.org/birdclaw/-/birdclaw-0.19.3.tgz) · [Integrity](https://registry.npmjs.org/birdclaw/0.19.3) · [Release checks](https://github.com/steipete/birdclaw/actions/workflows/release.yml?query=branch%3Av0.19.3)
+
+## 0.19.2 - 2026-12-22
+
+**Highlights:** Repeat `backup sync` took 39 s, down from 114 s, on a synthetic 3.1 GB archive using Node 26 and a local Git remote (#285).
+
+**Upgrade every machine sharing a backup to 0.19.0 or newer before any machine starts writing schema 9.** Version 0.19.2 still writes schema 8. Versions before 0.19.0 cannot read schema 9.
+
+- Speed up daily `backup sync` by skipping an already applied backup and avoiding redundant writes while still publishing local changes.
+- Preserve a member’s previous affiliation label when two organization aliases merge (#284).
+- Explain how to restore a replica after a backup merge fails because an X handle moved between accounts (#287).
+
+**Known issue [#287](https://github.com/steipete/birdclaw/issues/287)**
+
+Merging into an older archive can fail with `UNIQUE constraint failed: profiles.handle` after an X handle moves between accounts. The merge rolls back without changing the archive. **Only on a machine that holds a copy**, copy the database first, then run `birdclaw backup import <repo> --restore`. This replaces the local archive and deletes local-only rows.
+
+## 0.19.1 - 2026-12-21
+
+**Highlights:** Sync multi-gigabyte backups on Node without raising the heap limit.
+
+**Upgrade every machine sharing a backup to 0.19.0 or newer before any machine starts writing schema 9.** Version 0.19.1 still writes schema 8. Versions before 0.19.0 cannot read schema 9.
+
+- Fix Node heap exhaustion during large backup exports, imports and syncs while preserving schema 8 backup bytes.
+
+## 0.19.0 - 2026-12-21
+
+**Highlights:** Read schema 9 backups and keep local research private on pull-only replicas.
+
+**If you share a backup across machines, upgrade every machine to 0.19.0 now.** This release still writes schema 8. The next release will write schema 9, which versions before 0.19.0 cannot read.
+
+- Import schema 9 backups while continuing to export schema 8, and set `backup.readOnly` for pull-only replicas that keep local research private. Thanks @joshp123 (#268).
+
+## 0.18.1 - 2026-12-21
+
+**Highlights:** Keep Link Insights results scoped to the selected account, catch invalid sync modes before jobs run, and update dependency security pins.
+
+- Respect the selected account in Link Insights API queries and keep cached responses separate across accounts.
+- Reject invalid job sync modes before starting a refresh or installing a LaunchAgent.
+- Update security pins for Hono, `@hono/node-server`, and `postcss-selector-parser` while keeping the Node 26.5.1 minimum and pinned Bun canary.
+
+## 0.18.0 - 2026-12-05
+
+**Highlights:** Resume interrupted Xurl discussion searches, keep valid tweets when imported includes are malformed, and patch vulnerable dependencies.
+
+- Resume interrupted Xurl `discuss` searches with `--pagination-token`: mid-sweep failures now report the failed page's token, and resumed runs start from that X cursor without reusing the head-page cache. Thanks @officialasishkumar (#272, #138).
+- Skip invalid `includes.tweets` entries during `import x-json` with warnings and `skippedIncludes` instead of rejecting the whole document; primary `data` tweets keep strict validation and `skipped` still counts idempotent primary rows only. Thanks @TheAngryPit (#270).
+- Patch vulnerable transitive HTTP, serialization, process-spawning, and CSS dependencies; refresh compatible runtime and build packages and restore Vitest updates with 5.1.2's Bun worker fix. Preserve the exact Bun canary, Node floor, jsdom pin, and existing security overrides.
+- Refresh compatible query, map, icon, Effect 3, TanStack Start, formatter, and lint dependencies; pin Vitest and coverage to 5.1.0 because 5.1.1 cannot start workers under the required Bun canary. Preserve the Node floor and security overrides.
 
 ## 0.17.1 - 2026-11-15
 

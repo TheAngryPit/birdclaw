@@ -380,11 +380,12 @@ export function registerCoreCommands({
 			print(result, asJson());
 		});
 	importCommand
-		.command("x-json [file]")
+		.command("x-json")
+		.argument("[file]", "Input file or - for stdin", "-")
 		.description(
 			"Import offline X API v2 tweet JSON or JSONL from a file or stdin",
 		)
-		.action(async (file = "-") => {
+		.action(async (file: string) => {
 			const db = getNativeDb({ seedDemoData: false });
 			const result = await importXJsonFromPath(db, file);
 			await autoSyncAfterWrite();
@@ -394,7 +395,8 @@ export function registerCoreCommands({
 			}
 		});
 	importCommand
-		.command("dm-json [file]")
+		.command("dm-json")
+		.argument("[file]", "Input file or - for stdin", "-")
 		.description(
 			"Import decrypted X Chat DM JSON or JSONL from a file or stdin",
 		)
@@ -415,7 +417,7 @@ export function registerCoreCommands({
 			"--log <path>",
 			"Audit JSONL path (default: ~/.birdclaw/audit/dm-json-import.jsonl)",
 		)
-		.action(async (file = "-", options) => {
+		.action(async (file: string, options) => {
 			if (!isBirdclawHomeInitialized()) {
 				throw new Error(
 					"Birdclaw home is not initialized. Run `birdclaw init` before importing DMs.",

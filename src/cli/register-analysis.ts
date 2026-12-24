@@ -20,6 +20,8 @@ import {
 	type SearchDiscussionOptions,
 	type SearchDiscussionSource,
 } from "#/lib/search-discussion";
+import { escapeLine, escapeText } from "#/lib/text-output";
+import type { TweetSearchMode } from "#/lib/tweet-search-live";
 
 const digestDateSchema = z.union([
 	z.iso.date(),
@@ -44,7 +46,7 @@ export function registerAnalysisCommands({
 			asJson
 				? undefined
 				: (delta) => {
-						process.stdout.write(delta);
+						process.stdout.write(escapeText(delta));
 					},
 			asJson,
 		).then((result) => {
@@ -195,6 +197,17 @@ export function registerAnalysisCommands({
 		throw new CliInputError("--mode must be auto, bird, xurl, or local");
 	}
 
+	function parseSearchPaginationToken(
+		value: string | undefined,
+		mode: TweetSearchMode,
+	) {
+		if (value === undefined) return undefined;
+		if (mode !== "xurl") {
+			throw new CliInputError("--pagination-token requires --mode xurl");
+		}
+		return value.trim();
+	}
+
 	function buildSearchDiscussionOptions(
 		query: string,
 		options: {
@@ -211,6 +224,7 @@ export function registerAnalysisCommands({
 			refresh?: boolean;
 			limit?: string;
 			maxPages?: string;
+			paginationToken?: string;
 		},
 	): SearchDiscussionOptions {
 		const source = parseSearchDiscussionSource(options.source);
@@ -222,6 +236,11 @@ export function registerAnalysisCommands({
 		const maxPages = parsePositiveIntegerOption(
 			options.maxPages,
 			"--max-pages",
+		);
+
+		const paginationToken = parseSearchPaginationToken(
+			options.paginationToken,
+			mode,
 		);
 
 		return {
@@ -239,6 +258,7 @@ export function registerAnalysisCommands({
 			refresh: Boolean(options.refresh),
 			limit,
 			maxPages,
+			paginationToken,
 		};
 	}
 
@@ -332,7 +352,7 @@ export function registerAnalysisCommands({
 							if (event.type === "status")
 								process.stderr.write(
 									event.detail
-										? `${event.label}: ${event.detail}\n`
+										? `${event.label}: ${escapeLine(event.detail)}\n`
 										: `${event.label}\n`,
 								);
 						},
@@ -389,6 +409,10 @@ export function registerAnalysisCommands({
 		.option("--refresh", "Bypass the local discussion cache")
 		.option("--limit <n>", "Maximum tweet context", "20000")
 		.option("--max-pages <n>", "Maximum live search pages", "200")
+		.option(
+			"--pagination-token <token>",
+			"Resume xurl search from an opaque next_token",
+		)
 		.action(async (query, options) => {
 			const discussionOptions = buildSearchDiscussionOptions(query, options);
 			await autoUpdateBeforeRead();
