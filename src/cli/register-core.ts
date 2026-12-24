@@ -395,7 +395,8 @@ export function registerCoreCommands({
 			}
 		});
 	importCommand
-		.command("dm-json [file]")
+		.command("dm-json")
+		.argument("[file]", "Input file or - for stdin", "-")
 		.description(
 			"Import decrypted X Chat DM JSON or JSONL from a file or stdin",
 		)
@@ -416,7 +417,7 @@ export function registerCoreCommands({
 			"--log <path>",
 			"Audit JSONL path (default: ~/.birdclaw/audit/dm-json-import.jsonl)",
 		)
-		.action(async (file = "-", options) => {
+		.action(async (file: string, options) => {
 			if (!isBirdclawHomeInitialized()) {
 				throw new Error(
 					"Birdclaw home is not initialized. Run `birdclaw init` before importing DMs.",

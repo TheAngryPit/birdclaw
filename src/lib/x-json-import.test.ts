@@ -1360,7 +1360,13 @@ describe("importXJsonText", () => {
 				},
 			}),
 		);
-		expect(result).toEqual({ imported: 1, skipped: 0, errors: [] });
+		expect(result).toEqual({
+			imported: 1,
+			skipped: 0,
+			skippedIncludes: 0,
+			errors: [],
+			warnings: [],
+		});
 		const edge = db
 			.prepare(
 				"select kind, raw_json from tweet_account_edges where tweet_id = ?",
@@ -1394,7 +1400,13 @@ describe("importXJsonText", () => {
 				includes: { users: [SYNTH_AUTHOR] },
 			}),
 		);
-		expect(bookmark).toEqual({ imported: 1, skipped: 0, errors: [] });
+		expect(bookmark).toEqual({
+			imported: 1,
+			skipped: 0,
+			skippedIncludes: 0,
+			errors: [],
+			warnings: [],
+		});
 		expect(
 			db
 				.prepare(
