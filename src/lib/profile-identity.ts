@@ -1,3 +1,4 @@
+import { parseJsonObject } from "./json-codec";
 import { createHash } from "node:crypto";
 import type { Database } from "./sqlite";
 import { syncIdentitySearchIndexForProfileIds } from "./identity-search-index";
@@ -75,18 +76,6 @@ const PROFILE_MUTABLE_COLUMNS = [
 let observeProfileIdentityCandidateCountForTests:
 	| ((count: number) => void)
 	| undefined;
-
-function parseJsonObject(value: unknown) {
-	if (typeof value !== "string" || value.length === 0) return null;
-	try {
-		const parsed = JSON.parse(value) as unknown;
-		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-			? (parsed as Record<string, unknown>)
-			: null;
-	} catch {
-		return null;
-	}
-}
 
 export type ProfileRawIdentityEvidence =
 	| { kind: "none" }
@@ -281,6 +270,7 @@ function liveProfileStateLastSeenAt(
 			`select max(last_seen_at) as last_seen_at
 			 from profile_snapshots
 			 where profile_id = ?
+			   and source <> 'affiliation_merge'
 			   and handle = ?
 			   and display_name = ?
 			   and bio = ?
@@ -305,23 +295,31 @@ function liveProfileStateLastSeenAt(
 }
 
 function indexImportedProfileSnapshotRecency(
-	rows: readonly Record<string, unknown>[],
+	scratch: Database,
+	rows: Iterable<Record<string, unknown>>,
 ) {
-	const recency = new Map<string, string>();
+	scratch.exec(
+		"create table recency (profile text, state text, seen text, primary key(profile,state)) without rowid",
+	);
+	const put = scratch.prepare(`insert into recency values(?,?,?)
+		on conflict do update set seen=max(seen,excluded.seen)`);
 	for (const row of rows) {
 		if (
-			typeof row.profile_id !== "string" ||
-			typeof row.last_seen_at !== "string"
-		) {
-			continue;
-		}
-		const key = `${row.profile_id}\0${profileSnapshotStateKey(row)}`;
-		const current = recency.get(key);
-		if (!current || row.last_seen_at > current) {
-			recency.set(key, row.last_seen_at);
-		}
+			row.source !== "affiliation_merge" &&
+			typeof row.profile_id === "string" &&
+			typeof row.last_seen_at === "string"
+		)
+			put.run(row.profile_id, profileSnapshotStateKey(row), row.last_seen_at);
 	}
-	return recency;
+	const lookup = scratch.prepare(
+		"select seen from recency where profile=? and state=?",
+	);
+	return (profileId: string, row: PortableProfileRow) =>
+		(
+			lookup.get(profileId, profileSnapshotStateKey(row)) as
+				| { seen: string }
+				| undefined
+		)?.seen;
 }
 
 function currentProfileRow(db: Database, profileId: string) {
@@ -357,28 +355,54 @@ function preserveCurrentProfileState(
 
 export function reconcileBackupProfileRows({
 	db,
+	scratch,
 	profileRows,
 	profileSnapshotRows,
+	foreignSelf,
 	selectedAccount,
 }: {
 	db: Database;
-	profileRows: readonly PortableProfileRow[];
-	profileSnapshotRows: readonly PortableProfileRow[];
+	scratch: Database;
+	profileRows: () => Iterable<PortableProfileRow>;
+	profileSnapshotRows: Iterable<PortableProfileRow>;
+	foreignSelf?: string;
 	selectedAccount?: SelectedAccountIdentity;
 }) {
-	const importedSnapshotRecency =
-		indexImportedProfileSnapshotRecency(profileSnapshotRows);
-	const incomingHandleOwners = new Map<string, Set<string>>();
-	for (const row of profileRows) {
-		if (typeof row.handle !== "string" || typeof row.id !== "string") continue;
-		const key = profileHandleKey(row.handle);
-		const owners = incomingHandleOwners.get(key) ?? new Set<string>();
-		owners.add(row.id);
-		incomingHandleOwners.set(key, owners);
+	const importedLastSeen = indexImportedProfileSnapshotRecency(
+		scratch,
+		profileSnapshotRows,
+	);
+	// Resolve against all incoming owners and the pre-insert database before
+	// inserting any reconciled rows. Finalize aliases only after all references.
+	scratch.exec(`
+		create table owners(handle text, id text, primary key(handle,id)) without rowid;
+		create index owners_by_id on owners(id);
+		create table reserved(handle text primary key);
+		create table prepared_profiles(payload text);
+		create table legacy_plans(payload text);
+	`);
+	const owner = scratch.prepare("insert or ignore into owners values (?,?)");
+	for (const row of profileRows()) {
+		if (typeof row.handle === "string" && typeof row.id === "string")
+			owner.run(profileHandleKey(row.handle), row.id);
 	}
-	const unavailableHandleKeys = new Set(incomingHandleOwners.keys());
-	const legacyProfileMergePlans: BackupLegacyProfileMergePlan[] = [];
-	const rows = profileRows.map((input) => {
+	const unavailableHandleKeys = {
+		has: (handle: string) =>
+			Boolean(
+				scratch
+					.prepare(
+						"select 1 from owners where handle=? union all select 1 from reserved where handle=? limit 1",
+					)
+					.get(handle, handle),
+			),
+		add: (handle: string) =>
+			scratch.prepare("insert or ignore into reserved values(?)").run(handle),
+	};
+	const savePlan = (plan: BackupLegacyProfileMergePlan) =>
+		scratch
+			.prepare("insert into legacy_plans values(?)")
+			.run(JSON.stringify(plan));
+	function prepare(input: PortableProfileRow) {
 		const incoming = { ...input };
 		const profileId = typeof incoming.id === "string" ? incoming.id : "";
 		const incomingHandle =
@@ -422,7 +446,9 @@ export function reconcileBackupProfileRows({
 			const canonicalProfileExists = Boolean(
 				profileId === "profile_me" &&
 				canonicalProfileId &&
-				(profileRows.some((row) => row.id === canonicalProfileId) ||
+				(scratch
+					.prepare("select 1 from owners where id=?")
+					.get(canonicalProfileId) ||
 					db
 						.prepare("select 1 from profiles where id = ?")
 						.get(canonicalProfileId)),
@@ -436,7 +462,7 @@ export function reconcileBackupProfileRows({
 				profileHandleKey(selectedAccount.username) ===
 					profileHandleKey(incomingHandle),
 			);
-			legacyProfileMergePlans.push({
+			savePlan({
 				profileId,
 				incomingProfileRow: {
 					...incoming,
@@ -450,10 +476,7 @@ export function reconcileBackupProfileRows({
 				...(existingLegacyProfile
 					? { existingRawJson: existingLegacyProfile.raw_json }
 					: {}),
-				incomingLastSeenAt:
-					importedSnapshotRecency.get(
-						`${profileId}\0${profileSnapshotStateKey(incoming)}`,
-					) ?? null,
+				incomingLastSeenAt: importedLastSeen(profileId, incoming) ?? null,
 				...((canProveSelectedAccount || profileId !== "profile_me") &&
 				externalUserId &&
 				canonicalProfileId
@@ -465,11 +488,10 @@ export function reconcileBackupProfileRows({
 					: {}),
 			});
 
-			const incomingOwners = incomingHandleOwners.get(
-				profileHandleKey(incomingHandle),
-			);
 			const handleCollision = Boolean(
-				(incomingOwners && incomingOwners.size > 1) ||
+				scratch
+					.prepare("select 1 from owners where handle=? and id<>?")
+					.get(profileHandleKey(incomingHandle), profileId) ||
 				db
 					.prepare(
 						"select 1 from profiles where lower(handle) = lower(?) and id <> ?",
@@ -492,9 +514,7 @@ export function reconcileBackupProfileRows({
 		if (!externalUserId || !incomingHandle) return incoming;
 
 		const current = currentProfileRow(db, profileId);
-		const incomingLastSeenAt = importedSnapshotRecency.get(
-			`${profileId}\0${profileSnapshotStateKey(incoming)}`,
-		);
+		const incomingLastSeenAt = importedLastSeen(profileId, incoming);
 		const currentLastSeenAt = current
 			? liveProfileStateLastSeenAt(db, profileId, current)
 			: null;
@@ -516,6 +536,8 @@ export function reconcileBackupProfileRows({
 
 		const reconciliation = reconcileCanonicalXProfileIdentity({
 			db,
+			foreignSelf,
+			discoverLegacyProfiles: profileId !== foreignSelf,
 			externalUserId,
 			canonicalProfileId: profileId,
 			incomingHandle,
@@ -533,16 +555,33 @@ export function reconcileBackupProfileRows({
 			handle,
 		);
 		return incoming;
-	});
-	return { rows, legacyProfileMergePlans };
+	}
+	const insert = scratch.prepare("insert into prepared_profiles values(?)");
+	for (const row of profileRows()) insert.run(JSON.stringify(prepare(row)));
+	function* read<T>(sql: string) {
+		for (const { payload } of scratch.prepare(sql).iterate() as Iterable<{
+			payload: string;
+		}>)
+			yield JSON.parse(payload) as T;
+	}
+	return {
+		rows: read<PortableProfileRow>(
+			"select payload from prepared_profiles order by rowid",
+		),
+		legacyProfileMergePlans: read<BackupLegacyProfileMergePlan>(
+			"select payload from legacy_plans order by rowid",
+		),
+	};
 }
 
 export function finalizeBackupProfileRows({
 	db,
 	legacyProfileMergePlans,
+	foreignSelf,
 }: {
 	db: Database;
-	legacyProfileMergePlans: readonly BackupLegacyProfileMergePlan[];
+	foreignSelf?: string;
+	legacyProfileMergePlans: Iterable<BackupLegacyProfileMergePlan>;
 }) {
 	for (const plan of legacyProfileMergePlans) {
 		const { selectedAccount, externalUserId, canonicalProfileId, profileId } =
@@ -596,6 +635,7 @@ export function finalizeBackupProfileRows({
 			externalUserId,
 			canonicalProfileId,
 			discoverLegacyProfiles: false,
+			foreignSelf,
 			skipCanonicalSnapshot: true,
 			canReassignHandleCollision: (collision) =>
 				canReassignBackupProfileHandle(db, plan.incomingLastSeenAt, collision),
@@ -687,7 +727,7 @@ function collisionHandle(
 	db: Database,
 	profileId: string,
 	prefix: string,
-	unavailableHandleKeys: ReadonlySet<string> = new Set(),
+	unavailableHandleKeys: Pick<ReadonlySet<string>, "has"> = new Set(),
 ) {
 	const digest = createHash("sha1")
 		.update(profileId)
@@ -713,7 +753,7 @@ export function allocateReservedProfileHandle(
 	db: Database,
 	profileId: string,
 	kind: "stub" | "stale" = "stub",
-	unavailableHandleKeys: ReadonlySet<string> = new Set(),
+	unavailableHandleKeys: Pick<ReadonlySet<string>, "has"> = new Set(),
 ) {
 	return collisionHandle(
 		db,
@@ -873,6 +913,29 @@ function mergeProfileAffiliations(
 			 where subject_profile_id = ? or organization_profile_id = ?`,
 		)
 		.all(oldProfileId, oldProfileId) as Array<Record<string, unknown>>;
+	// Once both edges share a key the upsert retains only the newer label.
+	// Preserve the member's active labels without dating its profile at merge time.
+	const collisions = db
+		.prepare(`
+		select a.subject_profile_id from profile_affiliations a
+		join profile_affiliations b using(subject_profile_id)
+		where a.organization_profile_id=? and b.organization_profile_id=?
+		  and a.subject_profile_id not in (?,?) and a.is_active=1 and b.is_active=1
+		  and nullif(a.label,'') <> nullif(b.label,'')
+	`)
+		.iterate(
+			oldProfileId,
+			newProfileId,
+			oldProfileId,
+			newProfileId,
+		) as Iterable<{ subject_profile_id: string }>;
+	for (const { subject_profile_id } of collisions)
+		recordProfileSnapshot(
+			db,
+			subject_profile_id,
+			"affiliation_merge",
+			new Date(0).toISOString(),
+		);
 	const affectedSubjects = new Set<string>();
 	for (const row of rows) {
 		affectedSubjects.add(
@@ -1111,6 +1174,7 @@ export function reconcileCanonicalXProfileIdentity({
 	canonicalProfileId,
 	incomingHandle,
 	provenLegacyProfileIds = new Set<string>(),
+	foreignSelf,
 	discoverLegacyProfiles = true,
 	skipCanonicalSnapshot = false,
 	preserveCanonicalMutableStateForLegacyProfileIds = new Set<string>(),
@@ -1122,6 +1186,7 @@ export function reconcileCanonicalXProfileIdentity({
 	canonicalProfileId: string;
 	incomingHandle: string;
 	provenLegacyProfileIds?: ReadonlySet<string>;
+	foreignSelf?: string;
 	discoverLegacyProfiles?: boolean;
 	skipCanonicalSnapshot?: boolean;
 	preserveCanonicalMutableStateForLegacyProfileIds?: ReadonlySet<string>;
@@ -1160,6 +1225,7 @@ export function reconcileCanonicalXProfileIdentity({
 	observeProfileIdentityCandidateCountForTests?.(profiles.length);
 	const provenLegacyIds = profiles
 		.filter((profile) => {
+			if (foreignSelf && profile.id === "profile_me") return false;
 			if (profile.id === canonicalProfileId) return false;
 			const canonicalId = canonicalExternalUserId(profile.id);
 			if (canonicalId) return false;
@@ -1190,7 +1256,13 @@ export function reconcileCanonicalXProfileIdentity({
 			affectedSubjects.add(subjectId);
 		}
 	}
-	normalizeCanonicalProfileExternalIds(db, canonicalProfileId, externalUserId);
+	// Translating an incoming alias is not proof for stored List or follow IDs.
+	if (canonicalProfileId !== foreignSelf)
+		normalizeCanonicalProfileExternalIds(
+			db,
+			canonicalProfileId,
+			externalUserId,
+		);
 
 	const canonical = db
 		.prepare("select raw_json, handle from profiles where id = ?")
@@ -1218,10 +1290,11 @@ export function reconcileCanonicalXProfileIdentity({
 	for (const collision of collisions) {
 		if (
 			(collision.id === "profile_me" &&
-				(profileRawIdentityVetoesExternalUserId(
-					collision.raw_json,
-					externalUserId,
-				) ||
+				(foreignSelf ||
+					profileRawIdentityVetoesExternalUserId(
+						collision.raw_json,
+						externalUserId,
+					) ||
 					profileIdentityHasConflict(collision.raw_json, externalUserId))) ||
 			(canReassignHandleCollision && !canReassignHandleCollision(collision))
 		) {
@@ -1237,6 +1310,15 @@ export function reconcileCanonicalXProfileIdentity({
 	}
 
 	for (const profileId of affectedSubjects) {
+		// Replaying a foreign profile blocked by the local self handle does
+		// not change its bio. Re-indexing would redate imported bio history.
+		if (
+			foreignSelf === canonicalProfileId &&
+			!provenLegacyIds.length &&
+			blockedHandleProfileIds.includes("profile_me") &&
+			profileId === canonicalProfileId
+		)
+			continue;
 		if (!db.prepare("select 1 from profiles where id = ?").get(profileId))
 			continue;
 		syncProfileBioEntitiesForProfileId(db, profileId);

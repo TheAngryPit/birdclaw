@@ -17,7 +17,8 @@ import {
 	listJobSchedulePresets,
 	resolveJobSchedulePreset,
 } from "#/lib/job-schedule-presets";
-import type { TimelineCollectionMode } from "#/lib/timeline-collections-live";
+import type { Command } from "commander";
+import { parseLiveSyncMode } from "#/lib/live-sync-engine";
 import type { CliCommandContext } from "./command-context";
 
 function collectRuntimeArg(value: string, previous: string[]) {
@@ -26,6 +27,55 @@ function collectRuntimeArg(value: string, previous: string[]) {
 
 function collectAuthorLogin(login: string, previous: string[]) {
 	return [...previous, login];
+}
+
+function configureAgent(command: Command, defaultIntervalSeconds?: string) {
+	let next = command
+		.option("--label <label>", "LaunchAgent label")
+		.option(
+			"--program <path>",
+			"birdclaw executable or source entry",
+			"birdclaw",
+		)
+		.option("--runtime <absolute-path>", "Runtime executable for --program")
+		.option(
+			"--runtime-arg <value>",
+			"Repeatable runtime argument (for example --runtime-arg=--no-env-file)",
+			collectRuntimeArg,
+			[],
+		);
+	if (defaultIntervalSeconds === undefined) {
+		next = next.option(
+			"--interval-seconds <seconds>",
+			"Launch interval (overrides --preset)",
+		);
+	} else {
+		next = next.option(
+			"--interval-seconds <seconds>",
+			"Launch interval",
+			defaultIntervalSeconds,
+		);
+	}
+	return next;
+}
+
+function configureOutput(command: Command) {
+	return command
+		.option("--env-path <path>", "Shell env file to source before running")
+		.option("--env-file <path>", "Deprecated alias for --env-path")
+		.option("--stdout <path>", "launchd stdout path")
+		.option("--stderr <path>", "launchd stderr path")
+		.option("--launch-agents-dir <path>", "LaunchAgents directory")
+		.option("--no-load", "Write plist without loading it");
+}
+
+function parseOptionalIntervalSeconds(
+	value: string | undefined,
+	parsePositiveLimitOption: CliCommandContext["parsePositiveLimitOption"],
+) {
+	return value
+		? parsePositiveLimitOption(value, "--interval-seconds")
+		: undefined;
 }
 
 export function registerJobCommands({
@@ -88,7 +138,7 @@ export function registerJobCommands({
 			const result = await runAccountSyncJob({
 				account: options.account,
 				steps: parseAccountSyncSteps(options.steps),
-				mode: options.mode as TimelineCollectionMode,
+				mode: parseLiveSyncMode(options.mode, "auto"),
 				limit: Number(options.limit),
 				maxPages: Number(options.maxPages),
 				refresh: Boolean(options.refresh),
@@ -100,26 +150,10 @@ export function registerJobCommands({
 			if (!result.ok) process.exitCode = 1;
 		});
 
-	jobsCommand
+	const accountAgent = jobsCommand
 		.command("install-account-launchd")
-		.description("Install a LaunchAgent that runs account sync")
-		.option("--label <label>", "LaunchAgent label")
-		.option(
-			"--interval-seconds <seconds>",
-			"Launch interval (overrides --preset)",
-		)
-		.option(
-			"--program <path>",
-			"birdclaw executable or source entry",
-			"birdclaw",
-		)
-		.option("--runtime <absolute-path>", "Runtime executable for --program")
-		.option(
-			"--runtime-arg <value>",
-			"Repeatable runtime argument (for example --runtime-arg=--no-env-file)",
-			collectRuntimeArg,
-			[],
-		)
+		.description("Install a LaunchAgent that runs account sync");
+	configureAgent(accountAgent)
 		.option("--account <username>", "Account username or id")
 		.option(
 			"--steps <steps>",
@@ -142,45 +176,37 @@ export function registerJobCommands({
 		.option(
 			"--preset <name>",
 			"Built-in or config schedule preset (native, relaxed, or jobs.presets.*)",
-		)
-		.option("--env-path <path>", "Shell env file to source before running")
-		.option("--env-file <path>", "Deprecated alias for --env-path")
-		.option("--stdout <path>", "launchd stdout path")
-		.option("--stderr <path>", "launchd stderr path")
-		.option("--launch-agents-dir <path>", "LaunchAgents directory")
-		.option("--no-load", "Write plist without loading it")
-		.action(async (options) => {
-			const intervalSeconds = options.intervalSeconds
-				? parsePositiveLimitOption(
-						options.intervalSeconds,
-						"--interval-seconds",
-					)
-				: undefined;
+		);
+	configureOutput(accountAgent).action(async (options) => {
+		const intervalSeconds = parseOptionalIntervalSeconds(
+			options.intervalSeconds,
+			parsePositiveLimitOption,
+		);
 
-			const result = await installAccountSyncLaunchAgent({
-				label: options.label,
-				intervalSeconds,
-				preset: options.preset,
-				program: options.program,
-				runtime: options.runtime,
-				runtimeArgs: options.runtimeArg,
-				account: options.account,
-				steps: parseAccountSyncSteps(options.steps),
-				mode: options.mode as TimelineCollectionMode,
-				limit: Number(options.limit),
-				maxPages: Number(options.maxPages),
-				refresh: options.refresh,
-				allowBirdAccount: Boolean(options.allowBirdAccount),
-				cacheTtlSeconds: Number(options.cacheTtl),
-				logPath: options.log,
-				envFile: options.envPath ?? options.envFile,
-				stdoutPath: options.stdout,
-				stderrPath: options.stderr,
-				launchAgentsDir: options.launchAgentsDir,
-				load: options.load,
-			});
-			print(result, true);
+		const result = await installAccountSyncLaunchAgent({
+			label: options.label,
+			intervalSeconds,
+			preset: options.preset,
+			program: options.program,
+			runtime: options.runtime,
+			runtimeArgs: options.runtimeArg,
+			account: options.account,
+			steps: parseAccountSyncSteps(options.steps),
+			mode: parseLiveSyncMode(options.mode, "auto"),
+			limit: Number(options.limit),
+			maxPages: Number(options.maxPages),
+			refresh: options.refresh,
+			allowBirdAccount: Boolean(options.allowBirdAccount),
+			cacheTtlSeconds: Number(options.cacheTtl),
+			logPath: options.log,
+			envFile: options.envPath ?? options.envFile,
+			stdoutPath: options.stdout,
+			stderrPath: options.stderr,
+			launchAgentsDir: options.launchAgentsDir,
+			load: options.load,
 		});
+		print(result, true);
+	});
 
 	jobsCommand
 		.command("sync-bookmarks")
@@ -196,7 +222,7 @@ export function registerJobCommands({
 		.action(async (options) => {
 			const result = await runBookmarkSyncJob({
 				account: options.account,
-				mode: options.mode as TimelineCollectionMode,
+				mode: parseLiveSyncMode(options.mode, "auto"),
 				limit: Number(options.limit),
 				all: options.all,
 				maxPages: options.maxPages ? Number(options.maxPages) : undefined,
@@ -208,27 +234,11 @@ export function registerJobCommands({
 			if (!result.ok) process.exitCode = 1;
 		});
 
-	jobsCommand
+	const bookmarkAgent = jobsCommand
 		.command("install-bookmarks-launchd")
 		.description("Install a LaunchAgent that runs bookmark sync every 3 hours")
-		.option("--account <username>", "Account username or id")
-		.option("--label <label>", "LaunchAgent label")
-		.option(
-			"--interval-seconds <seconds>",
-			"Launch interval (overrides --preset)",
-		)
-		.option(
-			"--program <path>",
-			"birdclaw executable or source entry",
-			"birdclaw",
-		)
-		.option("--runtime <absolute-path>", "Runtime executable for --program")
-		.option(
-			"--runtime-arg <value>",
-			"Repeatable runtime argument (for example --runtime-arg=--no-env-file)",
-			collectRuntimeArg,
-			[],
-		)
+		.option("--account <username>", "Account username or id");
+	configureAgent(bookmarkAgent)
 		.option("--mode <mode>", "auto, xurl, or bird", "auto")
 		.option("--limit <n>", "Per-page/result limit", "100")
 		.option("--all", "Fetch every retrievable page")
@@ -239,44 +249,36 @@ export function registerJobCommands({
 		.option(
 			"--preset <name>",
 			"Built-in or config schedule preset (native, relaxed, or jobs.presets.*)",
-		)
-		.option("--env-path <path>", "Shell env file to source before running")
-		.option("--env-file <path>", "Deprecated alias for --env-path")
-		.option("--stdout <path>", "launchd stdout path")
-		.option("--stderr <path>", "launchd stderr path")
-		.option("--launch-agents-dir <path>", "LaunchAgents directory")
-		.option("--no-load", "Write plist without loading it")
-		.action(async (options) => {
-			const intervalSeconds = options.intervalSeconds
-				? parsePositiveLimitOption(
-						options.intervalSeconds,
-						"--interval-seconds",
-					)
-				: undefined;
+		);
+	configureOutput(bookmarkAgent).action(async (options) => {
+		const intervalSeconds = parseOptionalIntervalSeconds(
+			options.intervalSeconds,
+			parsePositiveLimitOption,
+		);
 
-			const result = await installBookmarkSyncLaunchAgent({
-				account: options.account,
-				label: options.label,
-				intervalSeconds,
-				preset: options.preset,
-				program: options.program,
-				runtime: options.runtime,
-				runtimeArgs: options.runtimeArg,
-				mode: options.mode as TimelineCollectionMode,
-				limit: Number(options.limit),
-				all: options.all,
-				maxPages: options.maxPages ? Number(options.maxPages) : undefined,
-				refresh: options.refresh,
-				cacheTtlSeconds: Number(options.cacheTtl),
-				logPath: options.log,
-				envFile: options.envPath ?? options.envFile,
-				stdoutPath: options.stdout,
-				stderrPath: options.stderr,
-				launchAgentsDir: options.launchAgentsDir,
-				load: options.load,
-			});
-			print(result, true);
+		const result = await installBookmarkSyncLaunchAgent({
+			account: options.account,
+			label: options.label,
+			intervalSeconds,
+			preset: options.preset,
+			program: options.program,
+			runtime: options.runtime,
+			runtimeArgs: options.runtimeArg,
+			mode: parseLiveSyncMode(options.mode, "auto"),
+			limit: Number(options.limit),
+			all: options.all,
+			maxPages: options.maxPages ? Number(options.maxPages) : undefined,
+			refresh: options.refresh,
+			cacheTtlSeconds: Number(options.cacheTtl),
+			logPath: options.log,
+			envFile: options.envPath ?? options.envFile,
+			stdoutPath: options.stdout,
+			stderrPath: options.stderr,
+			launchAgentsDir: options.launchAgentsDir,
+			load: options.load,
 		});
+		print(result, true);
+	});
 
 	jobsCommand
 		.command("install-x-json-issues-launchd")

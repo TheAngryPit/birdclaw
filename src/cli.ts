@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Command, CommanderError } from "commander";
+import { CommanderError } from "commander";
+import { CliProgram } from "#/cli/arguments";
 import {
 	configureOperationAccountSelection,
 	createCommandContext,
@@ -27,6 +28,7 @@ import { registerShowCommands } from "#/cli/register-show";
 import { registerStorageCommands } from "#/cli/register-storage";
 import { registerSyncCommands } from "#/cli/register-sync";
 import { closeDatabase } from "#/lib/db";
+import { escapeText } from "#/lib/text-output";
 import {
 	captureCliPerformance,
 	writeCliPerformance,
@@ -48,7 +50,7 @@ const packageRoot = findPackageRoot(import.meta.url);
 const packageVersion = JSON.parse(
 	readFileSync(join(packageRoot, "package.json"), "utf8"),
 ) as { version?: string };
-export const program = new Command()
+export const program = new CliProgram()
 	.name("birdclaw")
 	.description("Local-first Twitter workspace")
 	.version(packageVersion.version ?? "0.0.0")
@@ -122,8 +124,13 @@ export async function runCliMain(argv = process.argv) {
 				: error instanceof Error
 					? error.message
 					: String(error);
+		const args = argv.slice(2);
+		const separator = args.indexOf("--");
+		const json = args
+			.slice(0, separator < 0 ? undefined : separator)
+			.includes("--json");
 		console.error(
-			program.opts().json ? JSON.stringify({ error: message }) : message,
+			json ? JSON.stringify({ error: message }) : escapeText(message),
 		);
 		process.exitCode = error instanceof CommanderError ? 2 : 1;
 	}

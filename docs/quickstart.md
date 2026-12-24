@@ -24,7 +24,7 @@ birdclaw auth status --json
 birdclaw db stats --json
 ```
 
-`init` creates `~/.birdclaw/`, opens an empty SQLite database, and writes a default config when none exists. To explore immediately with no archive, credentials, or network access, use the self-contained demo instead:
+`init` creates `~/.birdclaw/` and initializes SQLite. Birdclaw uses built-in defaults until you create a [config file](configuration.md#config-file) or save a preference. To explore immediately with no archive, credentials, or network access, use the self-contained demo instead:
 
 ```bash
 birdclaw init --demo
@@ -92,6 +92,8 @@ Open <http://localhost:3000>. The default lanes:
 - **DMs** — triage by sender follower count, bio, and influence
 - **Inbox** — let heuristics or OpenAI float likely-important items
 - **Blocks** — maintain a local-first account-scoped blocklist
+
+On narrow screens, Inbox scores and reply actions wrap below the sender or message details. In Links, focus a sharer to see the list of people who shared the link within the feed column.
 
 Click a feed card with a mouse or use its **Thread** action to read the archived conversation. On touchscreens, **Thread** opens the conversation; tapping plain text on any feed card dismisses the open thread without opening another. Links and text selection keep their normal behavior. If the lookup finds no other posts, the card shows **no threads** instead of an empty panel.
 

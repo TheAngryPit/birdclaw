@@ -88,7 +88,7 @@ Inspect presets with `birdclaw jobs presets list --json` and `birdclaw jobs pres
 
 ### `accounts.default`
 
-Set a Birdclaw account username (with or without `@`) or stored account ID. Commands with an `--account` option use this value when the flag is omitted. An explicit `--account` always wins.
+Set a Birdclaw account username (with or without `@`) or stored account ID. Commands with an `--account` option use this value when the flag is omitted. An explicit `--account` always wins. If a shell variable expands to an empty or whitespace-only value, the CLI stops before reading or syncing the account.
 
 Selection is per operation. Birdclaw resolves the existing account row, routes xurl through that username for the command, then restores the process environment. It never creates an account, changes the database default, or binds a live credential to stored data.
 
@@ -140,7 +140,9 @@ Twitter still rejects pure OAuth2 block writes for many accounts, so `auto` is t
 
 ### `backup.*`
 
-See [Backup](backup.md). When `autoSync` is enabled, read commands pull + merge from Git only when the last check is stale, and data-changing commands push back automatically. Set `BIRDCLAW_BACKUP_AUTO_SYNC=0` to disable for one process.
+Set `backup.readOnly` to `true` for a [pull-only replica](backup.md#pull-only-replicas). Automatic checks can still merge remote changes into local SQLite. Birdclaw blocks pushes and exports to the configured checkout.
+
+By default, when `autoSync` is enabled, read commands pull + merge from Git only when the last check is stale, and data-changing commands push back automatically. Set `BIRDCLAW_BACKUP_AUTO_SYNC=0` to disable for one process.
 
 ## Environment variables
 
@@ -175,13 +177,15 @@ See [Backup](backup.md). When `autoSync` is enabled, read commands pull + merge 
 
 ## Multi-account
 
-birdclaw was built around multiple accounts in a single shared database from day one. Pass `--account <username>` (or a stored account ID) on commands that support account selection, including moderation, profile hydration, profile reply inspection, mentions, DMs, live sync, and scheduled jobs.
+Pass `--account <username>` (or a stored account ID) on commands that support account selection, including moderation, profile hydration, profile reply inspection, mentions, DMs, live sync, and scheduled jobs.
 
 ```bash
 birdclaw sync timeline --account steipete --mode xurl
 birdclaw import hydrate-profiles --account @steipete
 birdclaw compose post --account acct_primary "Ship it."
 ```
+
+Link Insights accepts the same selector in the `account` query parameter, for example `/api/link-insights?account=acct_primary&source=dm`. Omit it or use `account=all` to include every account.
 
 For a recurring choice, set `accounts.default` in `config.json`. Explicit flags remain reversible one-command overrides. xurl can select a named OAuth2 account; Bird has one active cookie identity, so Bird-backed operations verify that identity matches the selected Birdclaw account before reading or writing.
 
@@ -232,17 +236,16 @@ use appropriate operating-system isolation and read-scoped credentials there.
 An independent updater should prepare a new archive outside the read-only server
 and restart the server against the updated database.
 
-### Dry runs
+### Blocking live writes
 
-For dry runs, demos, or development against a fresh archive:
+To block live writes during local development, set the environment variable before starting Birdclaw.
 
 ```bash
 export BIRDCLAW_DISABLE_LIVE_WRITES=1
-birdclaw compose post "this will not actually post"
-birdclaw blocks add @someone --account acct_primary
+birdclaw serve
 ```
 
-Both commands record the intent locally where applicable but skip every transport call. Tests and CI rely on this exact mechanism.
+Compose commands fail with `live writes disabled` when they reach the transport. This setting still permits live reads and local database changes. Use [read-only archive mode](#read-only-archive-deployments) to serve a fixed snapshot.
 
 ### CLI timing diagnostics
 

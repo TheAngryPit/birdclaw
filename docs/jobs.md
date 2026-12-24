@@ -7,6 +7,8 @@ description: "Scheduler-friendly bookmark sync with launchd integration, audit l
 
 `birdclaw jobs` is the scheduler-friendly subset of sync: short defaults, JSONL audit logs, lock files to prevent overlap, and launchd installers for macOS.
 
+Sync jobs and both LaunchAgent installers accept `--mode auto`, `--mode bird`, or `--mode xurl`. An invalid mode stops the command before a sync starts or a plist is written.
+
 Both LaunchAgent installers accept `--interval-seconds <seconds>` as a positive safe integer (overrides `--preset` when both are set). Zero, negative, fractional, non-numeric, and unsafe values exit nonzero before writing a plist. Existing numeric spellings such as `1e3` (1,000 seconds) and `0x10` (16 seconds) remain accepted.
 
 When `--interval-seconds` is omitted, `--preset <name>` selects a schedule:
@@ -80,7 +82,7 @@ Inspect recent runs:
 tail -n 5 ~/.birdclaw/audit/bookmarks-sync.jsonl | jq .
 ```
 
-After a successful refresh, the job runs the normal backup auto-sync path. If `~/.birdclaw/config.json` has `backup.autoSync` enabled, the changed local data is merged into the configured Git backup repo, committed, and pushed. The audit entry records that backup result so scheduled runs are inspectable later.
+After a successful refresh, the job runs the normal backup auto-sync path. If `~/.birdclaw/config.json` has `backup.autoSync` enabled, the changed local data is merged into the configured Git backup repo, committed, and pushed. On replicas with `backup.readOnly` enabled, the job only checks for incoming changes. The audit entry records that backup result so scheduled runs are inspectable later.
 
 ## `jobs install-bookmarks-launchd`
 

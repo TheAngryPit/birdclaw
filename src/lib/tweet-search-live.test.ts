@@ -1,11 +1,8 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { useTestHome } from "../test/test-home";
 import { Effect, Either } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetBirdclawPathsForTests } from "./config";
-import { getNativeDb, resetDatabaseForTests } from "./db";
+import { getNativeDb } from "./db";
 
 const mocks = vi.hoisted(() => ({
 	searchTweetsViaBird: vi.fn(),
@@ -30,15 +27,7 @@ vi.mock("./xurl", async () => ({
 		}),
 }));
 
-const tempRoots: string[] = [];
-
-function setupTempHome() {
-	const tempRoot = mkdtempSync(path.join(os.tmpdir(), "birdclaw-search-"));
-	tempRoots.push(tempRoot);
-	process.env.BIRDCLAW_HOME = tempRoot;
-	resetBirdclawPathsForTests();
-	resetDatabaseForTests();
-}
+useTestHome();
 
 function payload(ids: string[], nextToken?: string) {
 	const userId = (id: string) =>
@@ -74,25 +63,16 @@ function payload(ids: string[], nextToken?: string) {
 }
 
 beforeEach(() => {
-	setupTempHome();
 	mocks.searchTweetsViaBird.mockReset();
 	mocks.searchRecentTweets.mockReset();
 });
 
 afterEach(() => {
-	delete process.env.BIRDCLAW_PREFERRED_TRANSPORT;
-	resetDatabaseForTests();
-	resetBirdclawPathsForTests();
-	delete process.env.BIRDCLAW_HOME;
 	vi.clearAllMocks();
-	for (const tempRoot of tempRoots.splice(0)) {
-		rmSync(tempRoot, { recursive: true, force: true });
-	}
 });
 
 describe("live tweet search sync", () => {
 	it("uses the preferred auto source without reading both transports, and falls back", async () => {
-		setupTempHome();
 		process.env.BIRDCLAW_PREFERRED_TRANSPORT = "bird";
 		mocks.searchTweetsViaBird.mockResolvedValue(payload(["bird_preferred"]));
 		mocks.searchRecentTweets.mockResolvedValue(payload(["xurl_fallback"]));
@@ -139,7 +119,7 @@ describe("live tweet search sync", () => {
 		).toEqual({ count: 1 });
 	});
 
-	it("validates query, account, limit, and max-pages before live search", async () => {
+	it("validates query, account, limit, max-pages, and pagination token before live search", async () => {
 		const { syncTweetSearch } = await import("./tweet-search-live");
 
 		await expect(syncTweetSearch({ query: "  " })).rejects.toThrow(
@@ -151,6 +131,23 @@ describe("live tweet search sync", () => {
 		await expect(
 			syncTweetSearch({ query: "local-first", maxPages: 0 }),
 		).rejects.toThrow("--max-pages must be at least 1");
+		await expect(
+			syncTweetSearch({ query: "local-first", paginationToken: "next" }),
+		).rejects.toThrow("--pagination-token requires --mode xurl");
+		await expect(
+			syncTweetSearch({
+				query: "local-first",
+				mode: "local",
+				paginationToken: "next",
+			}),
+		).rejects.toThrow("--pagination-token requires --mode xurl");
+		await expect(
+			syncTweetSearch({
+				query: "local-first",
+				mode: "xurl",
+				paginationToken: "  ",
+			}),
+		).rejects.toThrow("--pagination-token must not be empty");
 		await expect(
 			syncTweetSearch({ query: "local-first", account: "missing" }),
 		).rejects.toThrow("Unknown account: missing");
@@ -252,7 +249,7 @@ describe("live tweet search sync", () => {
 		expect(result).toMatchObject({
 			ok: false,
 			error:
-				"Xurl search stopped after saving 1 page(s) and 1 unique tweet(s) locally. 402 credits depleted",
+				"Xurl search stopped after saving 1 page(s) and 1 unique tweet(s) locally. Resume with --mode xurl --pagination-token next. 402 credits depleted",
 		});
 		expect(
 			db
@@ -286,6 +283,55 @@ describe("live tweet search sync", () => {
 		expect(mocks.searchRecentTweets).toHaveBeenCalledTimes(3);
 	});
 
+	it("resumes xurl search from a pagination token without reusing the head cache", async () => {
+		mocks.searchRecentTweets
+			.mockResolvedValueOnce(payload(["head"], "resume-here"))
+			.mockResolvedValueOnce(payload(["resumed"], "after-resume"));
+		const { syncTweetSearch } = await import("./tweet-search-live");
+		const options = {
+			query: "resumable",
+			mode: "xurl" as const,
+			limit: 100,
+			maxPages: 1,
+		};
+
+		expect(await syncTweetSearch(options)).toMatchObject({
+			ok: true,
+			source: "xurl",
+			tweetIds: ["head"],
+		});
+		const resumed = {
+			...options,
+			paginationToken: " resume-here ",
+		};
+		expect(await syncTweetSearch(resumed)).toMatchObject({
+			ok: true,
+			source: "xurl",
+			tweetIds: ["resumed"],
+		});
+		expect(mocks.searchRecentTweets).toHaveBeenNthCalledWith(
+			1,
+			"resumable",
+			expect.objectContaining({ paginationToken: undefined }),
+		);
+		expect(mocks.searchRecentTweets).toHaveBeenNthCalledWith(
+			2,
+			"resumable",
+			expect.objectContaining({ paginationToken: "resume-here" }),
+		);
+		expect(await syncTweetSearch(resumed)).toMatchObject({
+			ok: true,
+			source: "cache",
+			tweetIds: ["resumed"],
+		});
+		expect(await syncTweetSearch(options)).toMatchObject({
+			ok: true,
+			source: "cache",
+			tweetIds: ["head"],
+		});
+		expect(mocks.searchRecentTweets).toHaveBeenCalledTimes(2);
+	});
+
 	it("counts retained tweets once across overlapping pages on failure", async () => {
 		mocks.searchRecentTweets
 			.mockResolvedValueOnce(payload(["retained"], "second"))
@@ -298,7 +344,7 @@ describe("live tweet search sync", () => {
 		).toMatchObject({
 			ok: false,
 			error:
-				"Xurl search stopped after saving 2 page(s) and 2 unique tweet(s) locally. network unavailable",
+				"Xurl search stopped after saving 2 page(s) and 2 unique tweet(s) locally. Resume with --mode xurl --pagination-token third. network unavailable",
 		});
 		expect(
 			getNativeDb()

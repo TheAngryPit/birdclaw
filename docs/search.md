@@ -7,7 +7,7 @@ description: "FTS5 search across archived and live-synced tweets and DMs."
 
 birdclaw indexes every tweet and DM in SQLite FTS5. Search runs locally, returns instantly, and works offline.
 
-Local `search tweets`, `search dms`, and `whois` require `--limit` to resolve to a non-negative safe integer. Zero and numeric spellings such as `+1`, `1e3`, and `0x10` remain accepted. Invalid values return a structured error and exit 1 before archive reads. `search links` retains its existing limit coercion.
+Local `search tweets`, `search dms`, and `whois` require `--limit` to resolve to a non-negative safe integer. Zero and numeric spellings such as `+1`, `1e3`, and `0x10` remain accepted. Numeric validation errors exit 1 before archive reads. Missing or blank arguments exit 2. Omit a filter to leave it unset or use the configured account.
 
 ## Search tweets
 
@@ -18,13 +18,15 @@ birdclaw search tweets "sync engine" --limit 20 --json
 
 Every result includes a snippet of the matching FTS5 fragment plus author, timestamp, canonical URL, reply state, and (for live-synced rows) cache freshness.
 
+`--resource` accepts `home`, `mentions`, `authored`, or `search`. Omit it for the home timeline. Unknown resource names exit 2.
+
 ### Date windows
 
 ```bash
 birdclaw search tweets --since 2020-01-01 --until 2021-01-01 --limit 200 --json
 ```
 
-`--since` and `--until` accept ISO dates and snowflake-encoded tweet IDs.
+Use ISO dates or UTC timestamps. The window includes `--since` and excludes `--until`. Birdclaw compares these bounds against stored timestamps without converting tweet IDs.
 
 ### Quality filters
 
@@ -32,7 +34,7 @@ birdclaw search tweets --since 2020-01-01 --until 2021-01-01 --limit 200 --json
 birdclaw search tweets --originals-only --hide-low-quality --limit 500 --json
 ```
 
-- `--originals-only` — exclude retweets and pure quote-tweet shells
+- `--originals-only` — exclude tweets whose text starts with `@`
 - `--hide-low-quality` — apply the heuristic low-signal filter (mass replies, generic praise patterns, pure emoji, link-only spam)
 
 The same heuristic feeds the [Inbox](inbox.md) low-signal flag.
@@ -79,7 +81,7 @@ Nonblank queries that contain no searchable terms return no matches. An explicit
 - `--hide-low-quality`
 - `--liked` / `--bookmarked`
 - `--limit <n>`
-- `--json` / `--plain`
+- `--json` for machine-readable output
 
 ## Search DMs
 
@@ -145,6 +147,13 @@ same Responses API defaults as `birdclaw digest`: `gpt-5.5`, medium reasoning,
 priority service tier, and a local context cache. DMs are excluded unless
 `--include-dms` is set. Use `--mode local` to discuss only previously stored
 matches.
+
+Xurl search saves each page before requesting the next. When a later request
+fails, for example because X API credits ran out, the error names the pagination
+token of the failed page. Rerun the same query and time bounds with
+`--mode xurl --pagination-token <token>` to continue from that page instead of
+paying for earlier pages again, then use `--mode local` to discuss every
+retained match.
 
 ## Snippets
 
